@@ -1,71 +1,98 @@
-// --- NETWORK ROUTING CONFIGURATION ---
-async function configureResourceHeaders() {
-  if (!browser.declarativeNetRequest) return;
+// --- SCOPED PIXIV DNR & BLOB DOWNLOAD ---
+const PIXIV_RULE_ID = 3;
+
+async function withPixivHeaderRule(taskFn) {
+  if (!browser.declarativeNetRequest) {
+    return taskFn();
+  }
+
+  await browser.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds: [PIXIV_RULE_ID],
+    addRules: [
+      {
+        id: PIXIV_RULE_ID,
+        priority: 1,
+        action: {
+          type: "modifyHeaders",
+          requestHeaders: [
+            {
+              header: "Referer",
+              operation: "set",
+              value: "https://www.pixiv.net/"
+            }
+          ]
+        },
+        condition: {
+          urlFilter: "||i.pximg.net*",
+          resourceTypes: ["image", "xmlhttprequest"]
+        }
+      }
+    ]
+  });
 
   try {
-    await browser.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: [3],
-      addRules: [
-        {
-          id: 3,
-          priority: 1,
-          action: {
-            type: "modifyHeaders",
-            requestHeaders: [
-              {
-                header: "Referer",
-                operation: "set",
-                value: "https://www.pixiv.net/"
-              }
-            ]
-          },
-          condition: {
-            urlFilter: "||i.pximg.net*",
-            resourceTypes: ["image", "xmlhttprequest"]
-          }
-        }
-      ]
-    });
-  } catch (error) {
-    console.warn("FastGrab: Failed to configure resource headers.", error);
+    return await taskFn();
+  } finally {
+    try {
+      await browser.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: [PIXIV_RULE_ID]
+      });
+    } catch (cleanupError) {
+      console.warn("FastGrab: Failed to clear temporary header rule.", cleanupError);
+    }
   }
 }
 
-// Initialize routing configuration
-configureResourceHeaders();
+async function resolvePixivOriginalUrl(rawUrl) {
+  try {
+    const urlObj = new URL(rawUrl);
+    const match = urlObj.pathname.match(/(\/img\/.*?\/\d+_p\d+)/i);
+    if (!match) return rawUrl;
 
+    const basePath = match[1];
+    for (const ext of [".png", ".jpg", ".gif"]) {
+      const testUrl = "https://i.pximg.net/img-original" + basePath + ext;
+      try {
+        const res = await fetch(testUrl, { method: "HEAD" });
+        if (res.ok) return testUrl;
+      } catch (_error) {
+        continue;
+      }
+    }
+  } catch (_error) {
+    // Fall back to raw URL
+  }
+  return rawUrl;
+}
 
-// --- BLOB DOWNLOAD INTERCEPTOR ---
 async function processSecureDownload(targetUrl, targetFilename) {
-  // If it's a Pixiv URL, we must pull it into Firefox's local memory first
   if (targetUrl.includes("i.pximg.net")) {
     try {
-      // 1. Fetch the image. Our DNR rule automatically attaches the Pixiv Referer here!
-      const response = await fetch(targetUrl);
-      if (!response.ok) throw new Error("Fetch failed");
+      await withPixivHeaderRule(async () => {
+        const finalUrl = await resolvePixivOriginalUrl(targetUrl);
+        const response = await fetch(finalUrl);
+        if (!response.ok) throw new Error("Fetch failed");
 
-      // 2. Convert to raw data
-      const blob = await response.blob();
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
 
-      // 3. Create the internal Firefox memory link (blob:moz-extension://...)
-      const blobUrl = URL.createObjectURL(blob);
+        // Keep filename extension aligned if upgraded (e.g. .jpg -> .png)
+        const resolvedName = finalUrl.split("/").pop() || targetFilename;
 
-      // 4. Send the local memory link to the download manager
-      await browser.downloads.download({
-        url: blobUrl,
-        filename: targetFilename || undefined,
-        saveAs: true
+        await browser.downloads.download({
+          url: blobUrl,
+          filename: resolvedName || undefined,
+          saveAs: true
+        });
+
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
       });
-
-      // 5. Clean up the memory link after 10 seconds to prevent RAM leaks
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
       return;
     } catch (err) {
       console.warn("FastGrab: Blob interception failed, falling back.", err);
     }
   }
 
-  // Standard download for Reddit, Pinterest, and everything else
   await browser.downloads.download({
     url: targetUrl,
     filename: targetFilename || undefined,

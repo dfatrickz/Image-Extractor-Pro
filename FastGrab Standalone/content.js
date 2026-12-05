@@ -145,10 +145,6 @@
       return url.split("?")[0];
     }
 
-    if (url.includes("staticflickr.com/")) {
-      url = url.split("?")[0];
-    }
-
     if (url.includes("i.pinimg.com/")) {
       return url.replace(/(i\.pinimg\.com)\/(?:\d+x)\//i, "$1/originals/");
     }
@@ -494,24 +490,6 @@
     return null;
   }
 
-  async function fetchAsBase64(url) {
-    try {
-      // Fetch the image natively within the authenticated tab context
-      const response = await fetch(url);
-      if (!response.ok) return null;
-
-      const blob = await response.blob();
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(reader.result); // Returns data:image/...;base64,...
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-    } catch (_error) {
-      return null;
-    }
-  }
-
   async function upgradeKnownUrls(url) {
     if (!url || !url.startsWith("http")) return url;
     try {
@@ -575,29 +553,6 @@
           }
         }
         return url; // Fallback to standard URL if all probes fail
-      }
-
-// --- PIXIV RESOURCE VERIFICATION ---
-      if (urlObj.hostname === "i.pximg.net") {
-        const match = urlObj.pathname.match(/(\/img\/.*?\/\d+_p\d+)/i);
-        if (match) {
-          const basePath = match[1];
-          const possibleExtensions = [".png", ".jpg", ".gif"];
-
-          for (const ext of possibleExtensions) {
-            const testUrl = "https://i.pximg.net/img-original" + basePath + ext;
-            try {
-              // The background rule handles the Referer natively!
-              const response = await fetch(testUrl, { method: "HEAD" });
-              if (response.ok) {
-                return testUrl; // Just return the clean URL
-              }
-            } catch (e) {
-              continue;
-            }
-          }
-        }
-        return url;
       }
 
       // --- PINTEREST ASYNC PROBER ---
@@ -809,6 +764,30 @@
     }
 
     function scanTextForUrls(text, sizeArray) {
+      if (!text) return null;
+      const unescaped = text
+        .replace(/\\u002F/gi, "/")
+        .replace(/\\u0026/gi, "&")
+        .replace(/\\u003F/gi, "?")
+        .replace(/\\u003D/gi, "=")
+        .replace(/\\\//g, "/")
+        .replace(/&/gi, "&");
+
+      for (const size of sizeArray) {
+        const fullUrlRegex = new RegExp(
+          `((?:https?:)?\\/\\/(?:live\\.staticflickr\\.com|farm\\d+\\.staticflickr\\.com)\\/${serverId}\\/${photoId}_[a-zA-Z0-9]+_${size}\\.[a-zA-Z]+(?:\\?[^"'\\\\\\s<>]+)?)`,
+          "i"
+        );
+        const fullUrlMatch = unescaped.match(fullUrlRegex);
+        if (fullUrlMatch) {
+          let matchedUrl = fullUrlMatch[1];
+          if (matchedUrl.startsWith("//")) matchedUrl = `https:${matchedUrl}`;
+          matchedUrl = matchedUrl.replace(/^http:/i, "https:");
+          const dims = getDims(unescaped, size);
+          return { url: matchedUrl, width: dims.width, height: dims.height };
+        }
+      }
+
       const osMatch = text.match(/"originalsecret"\s*:\s*"([a-zA-Z0-9]+)"/);
       if (osMatch) {
         const ofMatch = text.match(/"originalformat"\s*:\s*"([a-zA-Z0-9]+)"/);
@@ -837,12 +816,10 @@
     const isFlickrPage = window.location.hostname.includes("flickr.com");
     const searchGround = isFlickrPage ? document.documentElement.innerHTML : "";
 
-    console.log("[IEP Debug] Deep Scanning:", thumbUrl);
     // Strict Local Fast Path: Only trust the local DOM if it contains the absolute maximum "o" size.
     // This prevents SPA carousels from tricking the scanner with stale JSON.
     const fastResult = scanTextForUrls(searchGround, ["o"]);
     if (fastResult) {
-      console.log("[IEP Debug] FAST PATH SUCCESS!");
       return saveAndReturn(fastResult);
     }
 

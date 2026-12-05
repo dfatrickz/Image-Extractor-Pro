@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FastGrab Image Downloader",
   "version": "1.0.0",
-  "description": "User-triggered image downloader with on-page Fast Grab hover saves, right-click downloads, and Flickr high-resolution upgrades.",
+  "description": "User-triggered image downloader with on-page Fast Grab hover saves, right-click downloads, and high-resolution upgrades.",
   "icons": {
     "16": "icon-16.png",
     "32": "icon-32.png",
@@ -42,6 +42,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "fastgrab-standalone@github.dfatrickz",
+      "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": ["none"]
       }
